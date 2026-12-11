@@ -30,6 +30,12 @@ export interface PrimeOptions {
 }
 
 /**
+ * The orchestrator's own hooks (written by `ov init`) call `ov prime --agent orchestrator`.
+ * That name gets the orchestrator context rather than the per-worker context.
+ */
+const ORCHESTRATOR_AGENT_NAME = "orchestrator";
+
+/**
  * Format the agent manifest section for output.
  * @internal Exported for testing.
  */
@@ -152,6 +158,11 @@ export async function primeCommand(opts: PrimeOptions): Promise<void> {
 	}
 
 	// 4. Output context (orchestrator or agent)
+	const writeContext = (): Promise<void> =>
+		agentName === null || agentName === ORCHESTRATOR_AGENT_NAME
+			? outputOrchestratorContext(config, compact, expertiseOutput, agentName)
+			: outputAgentContext(config, agentName, compact, expertiseOutput, instructionPath);
+
 	if (useJson) {
 		// Capture context as text, wrap in JSON envelope
 		const capture: string[] = [];
@@ -161,11 +172,7 @@ export async function primeCommand(opts: PrimeOptions): Promise<void> {
 			return true;
 		};
 		try {
-			if (agentName !== null) {
-				await outputAgentContext(config, agentName, compact, expertiseOutput, instructionPath);
-			} else {
-				await outputOrchestratorContext(config, compact, expertiseOutput);
-			}
+			await writeContext();
 		} finally {
 			process.stdout.write = origWrite;
 		}
@@ -175,11 +182,7 @@ export async function primeCommand(opts: PrimeOptions): Promise<void> {
 			context: capture.join(""),
 		});
 	} else {
-		if (agentName !== null) {
-			await outputAgentContext(config, agentName, compact, expertiseOutput, instructionPath);
-		} else {
-			await outputOrchestratorContext(config, compact, expertiseOutput);
-		}
+		await writeContext();
 	}
 }
 
@@ -266,11 +269,15 @@ async function outputAgentContext(
 
 /**
  * Output context for the orchestrator.
+ *
+ * `agentName` is set when primed as `--agent orchestrator`. The `ov orchestrator` agent
+ * uses that name and may have an identity and checkpoints, so those are included when present.
  */
 async function outputOrchestratorContext(
 	config: Awaited<ReturnType<typeof loadConfig>>,
 	compact: boolean,
 	expertiseOutput: string | null,
+	agentName: string | null,
 ): Promise<void> {
 	// Register orchestrator tmux session for reverse-nudge (agents → orchestrator)
 	try {
@@ -329,6 +336,26 @@ async function outputOrchestratorContext(
 		sections.push(formatManifest(manifest));
 	} catch {
 		sections.push("No agent manifest found.");
+	}
+
+	if (agentName !== null) {
+		const agentsDir = join(config.project.root, ".overstory", "agents");
+		let identity: AgentIdentity | null = null;
+		try {
+			identity = await loadIdentity(agentsDir, agentName);
+		} catch {
+			// Identity may not exist yet
+		}
+		if (identity !== null) {
+			sections.push("\n## Identity");
+			sections.push(formatIdentity(identity));
+		}
+		if (compact) {
+			const checkpoint = await loadCheckpoint(agentsDir, agentName);
+			if (checkpoint !== null) {
+				sections.push(formatCheckpointRecovery(checkpoint));
+			}
+		}
 	}
 
 	// In compact mode, skip metrics and expertise

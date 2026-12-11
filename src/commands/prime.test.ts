@@ -105,6 +105,81 @@ describe("primeCommand", () => {
 		});
 	});
 
+	// `ov init` writes the orchestrator's hooks as `ov prime --agent orchestrator`.
+	describe("Orchestrator priming (--agent orchestrator)", () => {
+		test("outputs orchestrator context, not agent context, and does not warn", async () => {
+			await primeCommand({ agent: "orchestrator" });
+			const out = output();
+
+			expect(out).toContain("# Overstory Context");
+			expect(out).toContain("## Project: test-project");
+			expect(out).toContain("## Agent Manifest");
+			expect(out).toContain("## Recent Activity");
+			expect(out).not.toContain("# Agent Context");
+			expect(out).not.toContain("New agent - no prior sessions");
+			expect(stderrChunks.join("")).not.toContain("not found in sessions or identity store");
+		});
+
+		test("includes the orchestrator identity when one exists", async () => {
+			await Bun.write(
+				join(tempDir, ".overstory", "agents", "orchestrator", "identity.yaml"),
+				`name: orchestrator
+capability: orchestrator
+created: "2026-01-01T00:00:00Z"
+sessionsCompleted: 2
+expertiseDomains: []
+recentTasks: []
+`,
+			);
+
+			await primeCommand({ agent: "orchestrator" });
+			const out = output();
+
+			expect(out).toContain("# Overstory Context");
+			expect(out).toContain("## Identity");
+			expect(out).toContain("Capability: orchestrator");
+			expect(out).toContain("Sessions completed: 2");
+		});
+
+		test("--compact with checkpoint.json shows Session Recovery", async () => {
+			await Bun.write(
+				join(tempDir, ".overstory", "agents", "orchestrator", "checkpoint.json"),
+				`${JSON.stringify(
+					{
+						agentName: "orchestrator",
+						taskId: "task-010",
+						sessionId: "session-010",
+						timestamp: new Date().toISOString(),
+						progressSummary: "Dispatched two leads",
+						filesModified: [],
+						currentBranch: "main",
+						pendingWork: "Merge lead branches",
+						mulchDomains: [],
+					},
+					null,
+					2,
+				)}\n`,
+			);
+
+			await primeCommand({ agent: "orchestrator", compact: true });
+			const out = output();
+
+			expect(out).toContain("# Overstory Context");
+			expect(out).toContain("## Session Recovery");
+			expect(out).toContain("Progress so far:** Dispatched two leads");
+			expect(out).toContain("Pending work:** Merge lead branches");
+			expect(out).not.toContain("## Recent Activity");
+		});
+
+		test("--json reports the agent name with orchestrator context", async () => {
+			await primeCommand({ agent: "orchestrator", json: true });
+			const parsed = JSON.parse(output()) as { agent: string; context: string };
+
+			expect(parsed.agent).toBe("orchestrator");
+			expect(parsed.context).toContain("# Overstory Context");
+		});
+	});
+
 	describe("Agent priming (--agent <name>)", () => {
 		test("unknown agent outputs basic context and warns", async () => {
 			await primeCommand({ agent: "unknown-agent" });
@@ -313,6 +388,28 @@ recentTasks: []
 				// Verify session-branch.txt was written
 				const sessionBranchPath = join(overstoryDir, "session-branch.txt");
 				const content = await Bun.file(sessionBranchPath).text();
+				expect(content.trim()).toBe("main");
+			} finally {
+				process.chdir(originalCwd);
+				await cleanupTempDir(gitRepoDir);
+			}
+		});
+
+		test("prime --agent orchestrator writes session-branch.txt", async () => {
+			const gitRepoDir = await createTempGitRepo();
+			try {
+				const overstoryDir = join(gitRepoDir, ".overstory");
+				await mkdir(overstoryDir, { recursive: true });
+				await Bun.write(
+					join(overstoryDir, "config.yaml"),
+					`project:\n  name: branch-test\n  root: ${gitRepoDir}\n  canonicalBranch: main\nmulch:\n  enabled: false\n`,
+				);
+
+				process.chdir(gitRepoDir);
+
+				await primeCommand({ agent: "orchestrator" });
+
+				const content = await Bun.file(join(overstoryDir, "session-branch.txt")).text();
 				expect(content.trim()).toBe("main");
 			} finally {
 				process.chdir(originalCwd);
